@@ -1,0 +1,95 @@
+name: Build ZWRT for CMDC HX5-9saLite
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: 'fxfall/ZWRT 分支名'
+        required: true
+        default: 'next'
+      include_luci:
+        description: '额外确保包含 LuCI 中文界面 (luci + luci-i18n-base-zh-cn)'
+        type: boolean
+        default: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Free disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker image prune --all --force || true
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk gettext \
+            gcc-multilib g++-multilib git gperf haveged help2man intltool libc6-dev-i386 \
+            libelf-dev libfuse-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
+            libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool \
+            lld llvm lrzsz msmtp ninja-build p7zip p7zip-full patch pkgconf python3 \
+            python3-pip python3-ply python3-docutils python3-pyelftools qemu-utils re2c \
+            rsync scons squashfs-tools subversion swig texinfo unzip vim wget xmlto xxd \
+            zlib1g-dev zstd
+
+      - name: Clone fxfall/ZWRT
+        run: |
+          git clone --single-branch -b "${{ inputs.branch }}" https://github.com/fxfall/ZWRT.git zwrt
+          cd zwrt
+          git log -1 --oneline
+
+      - name: Update & install feeds
+        working-directory: zwrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Generate .config for cmdc_hx5-9salite
+        working-directory: zwrt
+        run: |
+          cat << 'EOF' > .config
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_cmdc_hx5-9salite=y
+          EOF
+          if [ "${{ inputs.include_luci }}" = "true" ]; then
+            echo "CONFIG_PACKAGE_luci=y" >> .config
+            echo "CONFIG_PACKAGE_luci-i18n-base-zh-cn=y" >> .config
+          fi
+          make defconfig
+
+      - name: Download source packages
+        working-directory: zwrt
+        run: |
+          make download -j8
+          find dl -size -1024c -exec ls -l {} \;
+          find dl -size -1024c -exec rm -f {} \;
+
+      - name: Compile firmware
+        working-directory: zwrt
+        run: |
+          echo "Using $(nproc) CPU threads"
+          make -j$(nproc) || make -j1 V=s
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p output
+          ls -la zwrt/bin/targets/zte/zx279133/
+          cp -v zwrt/bin/targets/zte/zx279133/*cmdc_hx5-9salite* output/ || true
+          cp -v zwrt/bin/targets/zte/zx279133/sha256sums output/ || true
+          cp -v zwrt/bin/targets/zte/zx279133/config.buildinfo output/ || true
+          ls -lh output/
+
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: zwrt-cmdc_hx5-9salite-${{ inputs.branch }}
+          path: output/
+          retention-days: 30
